@@ -54,7 +54,7 @@ static uint16_t            s_sine_lut[SINE_LUT_SIZE];
 static volatile uint32_t   s_phase_q32  = 0;              // accumulator
 static volatile uint32_t   s_step_q32   = 0;              // phase per tick
 
-#define SAMPLE_HZ 24000u  // ISR rate for sine/triangle modes
+#define SAMPLE_HZ 12000u  // ISR rate - lowered from 24kHz to reduce LCD interference
 
 /* Triangle wave state */
 static volatile uint16_t   s_tri_val    = AMP_MID_CODE;   // current DAC code
@@ -633,31 +633,15 @@ void run_amp_default(void)
 
 void run_amp_crash(void)
 {
-    // Downard swoop
-    play_sweep_retune(AMP_MODE_SINE, 1800, 140, 8000, 420, 22);
-
-    // Tail
-    amp_cmd_t tail = {
-        .mode        = AMP_MODE_TRIANGLE,
-        .freq_hz     = 180,    // low = chunky
-        .amp_codes   = 3800,
-        .duration_ms = 120,
-        .preempt     = false,
-    };
-    amp_post_cmd(&tail);
-
-    // Pops
-    amp_cmd_t pop = {
+    // Quick crash sound - non-blocking, just post one command
+    amp_cmd_t crash = {
         .mode        = AMP_MODE_SQUARE,
-        .freq_hz     = 220,
-        .amp_codes   = 2600,
-        .duration_ms = 30,
-        .preempt     = false,
+        .freq_hz     = 180,
+        .amp_codes   = 8000,
+        .duration_ms = 150,
+        .preempt     = true,
     };
-    for (int i = 0; i < 3; ++i) {
-        amp_post_cmd(&pop);
-        vTaskDelay(pdMS_TO_TICKS(25));
-    }
+    amp_post_cmd(&crash);
 }
 
 void run_amp_begin1(void)
@@ -818,21 +802,15 @@ void run_amp_begin_go(void)
 
 void run_amp_brake(void)
 {
-    // Quick dip
-    play_sweep_retune(AMP_MODE_SINE, 900, 300, 5500, 120, 10);
-
-    // Three bursts
-    amp_cmd_t blip = {
+    // Quick brake sound - non-blocking, just post one command
+    amp_cmd_t brake = {
         .mode        = AMP_MODE_SQUARE,
-        .freq_hz     = 260,   
-        .amp_codes   = 3000,  
-        .duration_ms = 35,
-        .preempt     = false,
+        .freq_hz     = 400,
+        .amp_codes   = 5000,
+        .duration_ms = 100,
+        .preempt     = true,
     };
-    for (int i = 0; i < 3; ++i) {
-        amp_post_cmd(&blip);
-        vTaskDelay(pdMS_TO_TICKS(25));
-    }
+    amp_post_cmd(&brake);
 }
 
 /* Tune control */

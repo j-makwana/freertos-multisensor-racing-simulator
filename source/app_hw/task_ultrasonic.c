@@ -123,8 +123,6 @@ static float ultrasonic_measure_distance(void)
         timeout_counter++;
         if (timeout_counter > TIMEOUT_COUNT)
         {
-            // Debug: Echo never went HIGH
-            task_print_info("DEBUG: Echo timeout - never went HIGH");
             return -1.0f; // Timeout waiting for echo start
         }
     }
@@ -137,20 +135,20 @@ static float ultrasonic_measure_distance(void)
 
         if (pulse_width_counter > TIMEOUT_COUNT)
         {
-            // Debug: Echo stuck HIGH
-            char msg[80];
-            sprintf(msg, "DEBUG: Echo stuck HIGH, counter=%lu", pulse_width_counter);
-            task_print_info(msg);
             return -1.0f; // Timeout - pulse too long
         }
     }
 
     // Convert counter to distance in cm
-    // HC-SR04: distance_cm = pulse_width_us / 58
-    // Calibration: Adjust the divisor to match actual measurements
-    // Higher divisor = shorter distance reading
-    // Lower divisor = longer distance reading
-    float distance_cm = (float)pulse_width_counter / 290.0f;  // Calibration factor
+    // Calibration: ~1300 counter = nothing (baseline noise floor)
+    // Any counter value significantly below baseline means object detected
+    float distance_cm = (float)pulse_width_counter / 10.0f;  // Rough calibration
+
+    // Filter: baseline is ~1300-1310. If counter is close to baseline, nothing detected.
+    // Anything below 1280 means an object is present (gives some margin)
+    if (pulse_width_counter > 1280) {
+        return -1.0f;  // No object detected - at baseline
+    }
 
     return distance_cm;
 }
@@ -231,8 +229,8 @@ static BaseType_t cli_handler_ultrasonic_test(
 
     sprintf(pcWriteBuffer,
             "Pin Test:\r\n"
-            "  TRIG pin: P9.5\r\n"
-            "  ECHO pin: P9.4\r\n"
+            "  TRIG pin: P10.3\r\n"
+            "  ECHO pin: P10.2\r\n"
             "  ECHO initial state: %s\r\n"
             "  ECHO after trigger: %s\r\n"
             "  ECHO final state: %s\r\n"
@@ -417,5 +415,5 @@ void task_ultrasonic_init(void)
         NULL
     );
 
-    task_print_info("Ultrasonic init complete - TRIG=P9.5, ECHO=P9.4");
+    task_print_info("Ultrasonic init complete - TRIG=P10.3, ECHO=P10.2");
 }

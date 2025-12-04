@@ -336,8 +336,25 @@ void task_lcd(void *arg){
     }
     
     if (!lcd_initialized) {
+        // Wait for RA8875 to be fully ready after power-on
+        // This delay is critical for standalone boot (without debugger)
+        // Extended to 2 seconds to ensure power rails are stable
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        
         xSemaphoreTake(*semaphore_lcd, portMAX_DELAY);
-        if (RA8875_initialize()) {
+        
+        // Retry initialization up to 5 times
+        bool init_success = false;
+        for (int retry = 0; retry < 5 && !init_success; retry++) {
+            if (retry > 0) {
+                xSemaphoreGive(*semaphore_lcd);
+                vTaskDelay(pdMS_TO_TICKS(1000));  // Wait longer between retries
+                xSemaphoreTake(*semaphore_lcd, portMAX_DELAY);
+            }
+            init_success = RA8875_initialize();
+        }
+        
+        if (init_success) {
             // Enable 2-layer mode for double buffering (only works in 8bpp)
             RA8875_enableLayers();
             

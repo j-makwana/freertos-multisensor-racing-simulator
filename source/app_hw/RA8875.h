@@ -17,7 +17,7 @@ extern uint8_t _textScale;
 ///IO PINS TO CONFIGURE
 //RA8875 LCD Control Pins
 #define PIN_RA8875_BACKLIGHT P5_0   // PWM backlight control
-#define PIN_RA8875_RESET     P5_1   // Reset (active low)
+#define PIN_RA8875_RESET     P5_2   // Reset (active low)
 #define PIN_RA8875_WAIT      P5_3   // Wait/Busy (active low)
 
 // Control Bits
@@ -83,6 +83,8 @@ void RA8875_swapLayers(void);  // Swap display and write layers
 void RA8875_GPIOX(bool on);
 void RA8875_PWM1config(bool on, uint8_t clock);
 void RA8875_PWM1out(uint8_t p);
+void RA8875_PWM2config(bool on, uint8_t clock);  // PWM0 on schematic - backlight
+void RA8875_PWM2out(uint8_t p);
 void RA8875_set_backlight_pwm(uint8_t brightness);
 
 /////REGISTERS////////////////
@@ -198,8 +200,12 @@ void RA8875_set_backlight_pwm(uint8_t brightness);
 // PWM Control Registers
 #define P1CR 0x8A   ///< PWM1 Control Register
 #define P1DCR 0x8B  ///< PWM1 Duty Cycle Register
+#define P2CR 0x8C   ///< PWM2 Control Register (PWM0 on schematic)
+#define P2DCR 0x8D  ///< PWM2 Duty Cycle Register
 #define P1CR_ENABLE 0x80
 #define P1CR_DISABLE 0x00
+#define P2CR_ENABLE 0x80
+#define P2CR_DISABLE 0x00
 #define P1CR_CLK_DIV1 0x00
 #define P1CR_CLK_DIV2 0x01
 #define P1CR_CLK_DIV4 0x02

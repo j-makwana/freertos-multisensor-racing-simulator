@@ -388,6 +388,19 @@ void task_dc_motor_init(void)
 
 void motor_start(void)
 {
+    // Directly control hardware for immediate effect
+    cyhal_gpio_write(MOTOR_IN2, true);  // Direction pin HIGH
+    
+    if (pwm_initialized)
+    {
+        cyhal_pwm_set_duty_cycle(&motor_pwm, (float)current_speed, 10000);
+    }
+    else
+    {
+        cyhal_gpio_write(MOTOR_IN1, true);
+    }
+    
+    // Also notify task
     motor_message_t message = MOTOR_ON;
     if (q_motor != NULL)
     {
@@ -397,6 +410,18 @@ void motor_start(void)
 
 void motor_stop(void)
 {
+    // Directly control hardware for immediate effect
+    cyhal_gpio_write(MOTOR_IN2, false);  // Direction pin LOW
+    if (pwm_initialized)
+    {
+        cyhal_pwm_set_duty_cycle(&motor_pwm, 0.0f, 10000);
+    }
+    else
+    {
+        cyhal_gpio_write(MOTOR_IN1, false);
+    }
+    
+    // Also notify task
     motor_message_t message = MOTOR_OFF;
     if (q_motor != NULL)
     {
@@ -413,9 +438,15 @@ void motor_set_speed(uint8_t duty_percent)
     }
     current_speed = duty_percent;
     
+    // Directly control hardware
+    cyhal_gpio_write(MOTOR_IN2, true);  // Ensure direction is set
+    
     if (pwm_initialized)
     {
-        // Set the PWM duty cycle
         cyhal_pwm_set_duty_cycle(&motor_pwm, (float)duty_percent, 10000);
+    }
+    else
+    {
+        cyhal_gpio_write(MOTOR_IN1, duty_percent > 50);
     }
 }

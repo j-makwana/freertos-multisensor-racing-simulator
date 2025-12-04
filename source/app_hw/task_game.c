@@ -5,6 +5,7 @@
 #include "task_ultrasonic.h"
 #include "task_dc_motor.h"
 #include "RA8875.h"
+#include "ece453_pins.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -222,6 +223,9 @@ bool task_game_init(SemaphoreHandle_t *spi_semaphore) {
     game.total_rounds = 4;  // 2 slow + 2 fast rounds
     game.round_number = 0;
     
+    // Brake pedal GPIO (P10.4) is initialized in main.c with pull-down
+    task_print_info("GAME: Brake pedal on P10.4 (initialized in main.c)");
+    
     // Initialize previous state
     memset(&prev_obstacle, 0, sizeof(prev_obstacle));
     prev_car_x = -1;
@@ -288,15 +292,17 @@ static void game_start_round(void) {
     
     // Start fan when round begins - speed increases each round!
     // The fan blows harder as the game gets more intense
-    // Round 0: 40%, Round 1: 60%, Round 2: 80%, Round 3+: 100%
-    static const uint8_t fan_speeds[] = {40, 60, 80, 100};
+    // Due to H-bridge inversion: array is reversed so higher rounds = more wind
+    // Round 0: 100% PWM (slow), Round 3: 40% PWM (fast)
+    static const uint8_t fan_speeds[] = {100, 80, 60, 40};
     uint8_t fan_speed = fan_speeds[round];
-    motor_set_speed(fan_speed);  // Set PWM duty cycle
     
+    // Start motor first, then set speed
     if (!fan_running) {
         motor_start();
         fan_running = true;
     }
+    motor_set_speed(fan_speed);  // Set PWM duty cycle after motor is on
 }
 
 /**************************************************************************/
@@ -463,6 +469,7 @@ static void handle_input(game_input_t input) {
                     game.skid.current_frame = 0;
                     game.skid.total_frames = SKID_TOTAL_FRAMES;
                     game.state = GAME_STATE_SKIDDING;
+                    run_amp_brake();  // Play brake sound when brake is pressed
                 }
             } else if (game.state == GAME_STATE_RESULTS) {
                 // Press B to restart
@@ -512,8 +519,10 @@ static void game_update_countdown(void) {
                 break;
             case 0:
                 run_amp_begin3();  // "1" just finished, play third beep
-                run_amp_begin_go(); // Then play "GO" sound
-                // Countdown finished - start playing!
+                // Play GO sound after beep3 finishes
+                vTaskDelay(pdMS_TO_TICKS(150));
+                run_amp_begin_go(); // Play "GO" sound
+                vTaskDelay(pdMS_TO_TICKS(300));  // Let GO sound play
                 game.state = GAME_STATE_PLAYING;
                 break;
         }
@@ -613,8 +622,6 @@ static void game_update_playing(void) {
         if (!game.brake_zone.enabled && 
             zone_y + OBSTACLE_HEIGHT >= car_y - brake_warning_distance) {
             game.brake_zone.enabled = true;
-            // Play brake warning sound when brake becomes enabled
-            run_amp_brake();
         }
         
         // Check collision - brake zone spans entire road width
@@ -777,7 +784,7 @@ void task_game(void *arg) {
     // Track LCD state for presence detection - starts OFF until someone approaches
     static bool lcd_backlight_on = false;
     static uint32_t no_presence_counter = 0;
-    const uint32_t PRESENCE_TIMEOUT_FRAMES = 100;  // 5 seconds at 20 FPS
+    const uint32_t PRESENCE_TIMEOUT_FRAMES = 600;  // 30 seconds at 20 FPS
     
     // Initialize LCD to OFF state
     RA8875_set_backlight_pwm(0);
@@ -785,12 +792,13 @@ void task_game(void *arg) {
     
     while (1) {
         // ===== ULTRASONIC PRESENCE DETECTION FOR LCD WAKE =====
-        // Turn on LCD when someone is detected nearby
+        // Turn on LCD when someone is detected nearby (seated person ~1m away)
         float distance = ultrasonic_get_distance();
-        if (distance >= 0 && distance < 100.0f) {  // Someone within 1 meter
+        
+        if (distance >= 0 && distance < 150.0f) {  // Someone within 1.5 meters
             if (!lcd_backlight_on) {
                 RA8875_displayOn(true);           // Turn on display
-                RA8875_set_backlight_pwm(100);    // Turn on backlight
+                RA8875_set_backlight_pwm(255);    // Turn on backlight at full brightness
                 lcd_backlight_on = true;
             }
             no_presence_counter = 0;
@@ -805,42 +813,62 @@ void task_game(void *arg) {
         }
         
         // Check IMU movement flags and send steering commands
-        if (imu_moved_left == pdTRUE) {
+        // Only process inputs if someone is present (LCD is on)
+        if (lcd_backlight_on) {
+            if (imu_moved_left == pdTRUE) {
+                imu_moved_left = pdFALSE;
+                game_input_msg_t imu_msg = {.input = GAME_INPUT_STEER_LEFT};
+                xQueueSendToBack(q_game_input, &imu_msg, 0);
+            }
+            if (imu_moved_right == pdTRUE) {
+                imu_moved_right = pdFALSE;
+                game_input_msg_t imu_msg = {.input = GAME_INPUT_STEER_RIGHT};
+                xQueueSendToBack(q_game_input, &imu_msg, 0);
+            }
+            
+            // Check brake pedal (P10.4) - active HIGH when pressed
+            static bool brake_was_pressed = false;
+            bool brake_pressed = cyhal_gpio_read(BRAKE_PEDAL_PIN);  // HIGH = pressed
+            if (brake_pressed && !brake_was_pressed) {
+                // Brake pedal just pressed - send brake input
+                game_input_msg_t brake_msg = {.input = GAME_INPUT_BRAKE};
+                xQueueSendToBack(q_game_input, &brake_msg, 0);
+            }
+            brake_was_pressed = brake_pressed;
+            
+            // Process all pending input
+            while (xQueueReceive(q_game_input, &input_msg, 0) == pdTRUE) {
+                handle_input(input_msg.input);
+            }
+            
+            // Update game state
+            switch (game.state) {
+                case GAME_STATE_COUNTDOWN:
+                    game_update_countdown();
+                    break;
+                    
+                case GAME_STATE_PLAYING:
+                    game_update_playing();
+                    break;
+                    
+                case GAME_STATE_SKIDDING:
+                    game_update_skidding();
+                    break;
+                    
+                default:
+                    break;
+            }
+            
+            // Render
+            game_render();
+        } else {
+            // No one present - clear IMU flags and discard any queued input
             imu_moved_left = pdFALSE;
-            game_input_msg_t imu_msg = {.input = GAME_INPUT_STEER_LEFT};
-            xQueueSendToBack(q_game_input, &imu_msg, 0);
-        }
-        if (imu_moved_right == pdTRUE) {
             imu_moved_right = pdFALSE;
-            game_input_msg_t imu_msg = {.input = GAME_INPUT_STEER_RIGHT};
-            xQueueSendToBack(q_game_input, &imu_msg, 0);
+            while (xQueueReceive(q_game_input, &input_msg, 0) == pdTRUE) {
+                // Discard
+            }
         }
-        
-        // Process all pending input
-        while (xQueueReceive(q_game_input, &input_msg, 0) == pdTRUE) {
-            handle_input(input_msg.input);
-        }
-        
-        // Update game state
-        switch (game.state) {
-            case GAME_STATE_COUNTDOWN:
-                game_update_countdown();
-                break;
-                
-            case GAME_STATE_PLAYING:
-                game_update_playing();
-                break;
-                
-            case GAME_STATE_SKIDDING:
-                game_update_skidding();
-                break;
-                
-            default:
-                break;
-        }
-        
-        // Render
-        game_render();
         
         vTaskDelayUntil(&xLastWakeTime, xFrequency);
     }

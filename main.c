@@ -20,8 +20,12 @@
 #include "source/app_hw/task_game.h"
 #include "source/app_hw/task_ultrasonic.h"
 #include "source/app_hw/task_dc_motor.h"
+#include "source/app_hw/ece453_pins.h"
 
 #define RA8875_CS_PIN P9_3
+
+// Brake pedal pin - P10.4
+#define BRAKE_PEDAL_PIN P10_4
 
 int main(void)
 {
@@ -31,10 +35,14 @@ int main(void)
     rslt = cybsp_init();
     CY_ASSERT(rslt == CY_RSLT_SUCCESS);
     
+    // Initialize brake pedal pin FIRST with pull-down
+    // This prevents the floating pin from causing power issues
+    rslt = cyhal_gpio_init(BRAKE_PEDAL_PIN, CYHAL_GPIO_DIR_INPUT, CYHAL_GPIO_DRIVE_PULLDOWN, 0);
+    CY_ASSERT(rslt == CY_RSLT_SUCCESS);
+    
     __enable_irq();
 
     task_console_init();
-
     task_blink_init();
 
     // Initialize I2C bus for IMU (uses P10.0 SCL, P10.1 SDA)
@@ -54,7 +62,7 @@ int main(void)
     // Initialize Amplifier task (uses DAC for audio)
     task_amp_init();
 
-    // Initialize LCD
+    // Initialize LCD (this does hardware reset of RA8875)
     if(!task_lcd_resources_init(&Semaphore_SPI, &mSPI, MOD_1_PIN_SPI_CS_N)){
         CY_ASSERT(0);
     };

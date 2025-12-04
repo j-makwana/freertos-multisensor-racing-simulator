@@ -11,7 +11,6 @@ uint8_t _textScale = 0;
 
 cyhal_spi_t *RA8875_spi_obj = NULL;
 cyhal_gpio_t RA8875_cs_pin = NC;
-static cyhal_pwm_t pwm_backlight_obj;
 
 void rectHelper(int16_t x, int16_t y, int16_t w, int16_t h,
                                  uint16_t color, bool filled);
@@ -30,9 +29,9 @@ bool waitPoll(uint8_t regname, uint8_t waitflag) {
 void PLL_init(){
     ///screen size is 800 * 480
     RA8875_write_reg(PLLC1, PLLC_DIV_1 + 11);
-    vTaskDelay(pdMS_TO_TICKS(1));
+    vTaskDelay(pdMS_TO_TICKS(10));  // Wait for PLL1 to stabilize
     RA8875_write_reg(PLLC2, PLLC2_DIV4);
-    vTaskDelay(pdMS_TO_TICKS(1));
+    vTaskDelay(pdMS_TO_TICKS(10));  // Wait for PLL2 to stabilize
 }
 
 bool RA8875_init(cyhal_spi_t *spi_obj, cyhal_gpio_t cs_pin){
@@ -42,29 +41,34 @@ bool RA8875_init(cyhal_spi_t *spi_obj, cyhal_gpio_t cs_pin){
     }
     RA8875_spi_obj = spi_obj;
     RA8875_cs_pin = cs_pin;
+    
     //init cs_pin
     rslt = cyhal_gpio_init(cs_pin, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 1);
     CY_ASSERT(rslt == CY_RSLT_SUCCESS);
+    cyhal_system_delay_ms(10);  // CS pin settle
+    
     //wait pin - input and reset pin - output, both are active low
     rslt = cyhal_gpio_init(PIN_RA8875_WAIT, CYHAL_GPIO_DIR_INPUT, CYHAL_GPIO_DRIVE_NONE, 1);
-
     CY_ASSERT(rslt == CY_RSLT_SUCCESS);
+    cyhal_system_delay_ms(10);  // Wait pin settle
+    
     rslt = cyhal_gpio_init(PIN_RA8875_RESET, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 1);
     CY_ASSERT(rslt == CY_RSLT_SUCCESS);
+    cyhal_system_delay_ms(10);  // Reset pin settle
 
-    cyhal_gpio_write(PIN_RA8875_RESET, 0);
-    cyhal_system_delay_ms(100);
+    // Hardware reset sequence - extended timing for reliable startup
     cyhal_gpio_write(PIN_RA8875_RESET, 1);
-    cyhal_system_delay_ms(100);  // Wait after reset
+    cyhal_system_delay_ms(50);   // Ensure HIGH before reset
+    cyhal_gpio_write(PIN_RA8875_RESET, 0);
+    cyhal_system_delay_ms(200);  // Hold reset LOW longer
+    cyhal_gpio_write(PIN_RA8875_RESET, 1);
+    cyhal_system_delay_ms(500);  // Wait much longer after reset for RA8875 to boot
     _rotation = 0;
 
-    // Initialize backlight PWM (10kHz, 100% duty cycle)
-    rslt = cyhal_pwm_init(&pwm_backlight_obj, PIN_RA8875_BACKLIGHT, NULL);
-    CY_ASSERT(rslt == CY_RSLT_SUCCESS);
-    rslt = cyhal_pwm_set_duty_cycle(&pwm_backlight_obj, 100, 10000);
-    CY_ASSERT(rslt == CY_RSLT_SUCCESS);
-    rslt = cyhal_pwm_start(&pwm_backlight_obj);
-    CY_ASSERT(rslt == CY_RSLT_SUCCESS);
+    // Configure backlight pin as simple GPIO output HIGH
+    // The actual backlight is controlled by RA8875's PWM1 output to FAN5333B
+
+    cyhal_system_delay_ms(10);  // Backlight pin settle
 
     return true;
 
@@ -78,9 +82,11 @@ bool RA8875_initialize(){
     }
 
     PLL_init();
+    vTaskDelay(pdMS_TO_TICKS(50));  // Wait after PLL init
+    
     //8-bit color (256 colors), 8-bit MCU interface
     RA8875_write_reg(SYSR, 0x00);
-    vTaskDelay(pdMS_TO_TICKS(1));
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after SYSR
 
 
      /* Timing values */
@@ -104,53 +110,87 @@ bool RA8875_initialize(){
     _voffset = 0;
 
     RA8875_write_reg(PCSR, pixclk);
-    vTaskDelay(pdMS_TO_TICKS(1));
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after pixel clock set
 
     RA8875_write_reg(HWDR, (WIDTH/8) -1);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(HNDFTR, hsync_finetune);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(HNDR, (hsync_nondisp - hsync_finetune - 2) /
                             8);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(HSTR, (hsync_start/8)-1);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(HPWR, (hsync_pw/8) -1);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     RA8875_write_reg(VDHR0, (uint16_t)(HEIGHT - 1 + _voffset) & 0xFF);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(VDHR1, (uint16_t)(HEIGHT - 1 + _voffset) >> 8);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     RA8875_write_reg(VNDR0, vsync_nondisp -1 );
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(VNDR1, vsync_nondisp >> 8);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(VSTR0, vsync_start - 1);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(VSTR1, vsync_start >> 8);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     RA8875_write_reg(VPWR, vsync_pw -1);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    
     /* Set active window X */
     RA8875_write_reg(HSAW0, 0);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(HSAW1, 0);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     RA8875_write_reg(HEAW0, (uint16_t)(WIDTH - 1) & 0xFF);
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(HEAW1, (uint16_t)(WIDTH - 1) >> 8);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
 
     /* Set active window Y */
     RA8875_write_reg(VSAW0, 0 + _voffset); // vertical start point
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(VSAW1, (0 + _voffset) >> 8);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     RA8875_write_reg(VEAW0, (uint16_t)(HEIGHT - 1 + _voffset) & 0xFF); // vertical end point
+    vTaskDelay(pdMS_TO_TICKS(2));
     RA8875_write_reg(VEAW1, (uint16_t)(HEIGHT - 1 + _voffset) >> 8);
+    vTaskDelay(pdMS_TO_TICKS(2));
 
     //clear the entire window
     RA8875_write_reg(MCLR, MCLR_START | MCLR_FULL);
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(500));  // Wait for memory clear
     
     /* Set graphics mode (clear text mode bit) */
     RA8875_write_reg(MWCR0, MWCR0_GFXMODE);
-    vTaskDelay(pdMS_TO_TICKS(1));
-    
-    /* Turn on the display */
-    RA8875_displayOn(true);
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after mode set
     
     /* Enable GPIOX - needed for display enable */
     RA8875_GPIOX(true);
+    vTaskDelay(pdMS_TO_TICKS(10));  // Wait after GPIOX enable
     
+    /* Disable backlight - set PWM outputs to 0 */
+    /* PWM1 = BACKLITE signal, PWM2 = PWM0 signal on schematic */
+    RA8875_PWM1config(true, P1CR_CLK_DIV8);  // Enable PWM1 (BACKLITE)
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after PWM1 config
+    RA8875_PWM1out(255);  // Backlight OFF
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after PWM1 output set
+    RA8875_PWM2config(true, P1CR_CLK_DIV8);  // Enable PWM2 (PWM0)
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after PWM2 config
+    RA8875_PWM2out(255);  // Backlight OFF
+    vTaskDelay(pdMS_TO_TICKS(5));  // Wait after PWM2 output set
+    
+    vTaskDelay(pdMS_TO_TICKS(50));  // Let PWM stabilize longer
+    
+    /* Display will be turned on by ultrasonic presence detection */
+    /* Do NOT call RA8875_displayOn(true) here */
     
     return true;
 
@@ -233,7 +273,7 @@ void RA8875_swapLayers(void) {
 /**************************************************************************/
 void RA8875_GPIOX(bool on) {
   if (on)
-    RA8875_write_reg(GPIOX, 1);
+    RA8875_write_reg(GPIOX, 0xFF);  // Set all GPIOX bits high
   else
     RA8875_write_reg(GPIOX, 0);
 }
@@ -251,14 +291,15 @@ void RA8875_PWM1out(uint8_t p) {
 
 /**************************************************************************/
 /*!
-    Set GPIO PWM backlight brightness (direct P9_4 control)
+    Set backlight brightness using RA8875's internal PWM1
 
-    @param brightness The duty cycle (0-100%)
+    @param brightness The duty cycle (0-255)
 */
 /**************************************************************************/
 void RA8875_set_backlight_pwm(uint8_t brightness) {
-  if (brightness > 100) brightness = 100;
-  cyhal_pwm_set_duty_cycle(&pwm_backlight_obj, brightness, 10000);
+  // Use RA8875's PWM1 and PWM2 to control backlight
+  RA8875_write_reg(P1DCR, brightness);  // PWM1 = BACKLITE
+  RA8875_write_reg(P2DCR, brightness);  // PWM2 = PWM0 (also backlight)
 }
 
 /**************************************************************************/
@@ -275,6 +316,33 @@ void RA8875_PWM1config(bool on, uint8_t clock) {
   } else {
     RA8875_write_reg(P1CR, P1CR_DISABLE | (clock & 0xF));
   }
+}
+
+/**************************************************************************/
+/*!
+    Configure the PWM 2 Clock (PWM0 on schematic - controls backlight)
+
+    @param on Whether to enable the clock
+    @param clock The Clock Divider
+*/
+/**************************************************************************/
+void RA8875_PWM2config(bool on, uint8_t clock) {
+  if (on) {
+    RA8875_write_reg(P2CR, P2CR_ENABLE | (clock & 0xF));
+  } else {
+    RA8875_write_reg(P2CR, P2CR_DISABLE | (clock & 0xF));
+  }
+}
+
+/**************************************************************************/
+/*!
+    Set the PWM 2 output duty cycle (controls backlight brightness)
+
+    @param p The duty cycle (0-255)
+*/
+/**************************************************************************/
+void RA8875_PWM2out(uint8_t p) {
+  RA8875_write_reg(P2DCR, p);
 }
 
 uint8_t RA8875_getRotation(int8_t rotation) {
