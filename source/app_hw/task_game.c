@@ -6,8 +6,20 @@
 #include "task_dc_motor.h"
 #include "RA8875.h"
 #include "ece453_pins.h"
+#include "eeprom.h"
+#include "spi.h"
 #include <string.h>
 #include <stdlib.h>
+
+// EEPROM addresses for high score storage
+#define EEPROM_HIGH_SCORE_ADDR_LOW   0x0000
+#define EEPROM_HIGH_SCORE_ADDR_HIGH  0x0001
+#define EEPROM_HIGH_SCORE_MAGIC_ADDR 0x0002
+#define EEPROM_MAGIC_VALUE           0xA5  // Magic byte to verify valid data
+
+// High score (loaded from EEPROM at init, saved when beaten)
+static uint16_t high_score = 0;
+static bool new_high_score_flag = false;  // Set when player beats high score
 
 // Fan speed control - increases each round
 static bool fan_running = false;
@@ -50,6 +62,7 @@ static int16_t brake_warning_distance = BRAKE_WARNING_MEAN;
 #define RGB565_RED     0xF800
 #define RGB565_GREEN   0x07E0
 #define RGB565_YELLOW  0xFFE0
+#define RGB565_CYAN    0x07FF
 
 /**************************************************************************/
 /*!
@@ -184,6 +197,44 @@ static BaseType_t cli_handler_game_reset(char *pcWriteBuffer, size_t xWriteBuffe
 
 /**************************************************************************/
 /*!
+    Load high score from EEPROM
+*/
+/**************************************************************************/
+static void load_high_score(void) {
+    // Check magic byte to verify valid data
+    uint8_t magic = eeprom_read_byte(EEPROM_HIGH_SCORE_MAGIC_ADDR);
+    if (magic == EEPROM_MAGIC_VALUE) {
+        // Valid data - read high score
+        uint8_t low = eeprom_read_byte(EEPROM_HIGH_SCORE_ADDR_LOW);
+        uint8_t high = eeprom_read_byte(EEPROM_HIGH_SCORE_ADDR_HIGH);
+        high_score = (uint16_t)low | ((uint16_t)high << 8);
+        char msg[40];
+        sprintf(msg, "GAME: Loaded high score: %d", high_score);
+        task_print_info(msg);
+    } else {
+        // No valid data - initialize to 0
+        high_score = 0;
+        task_print_info("GAME: No saved high score, starting fresh");
+    }
+}
+
+/**************************************************************************/
+/*!
+    Save high score to EEPROM
+*/
+/**************************************************************************/
+static void save_high_score(uint16_t score) {
+    high_score = score;
+    eeprom_write_byte(EEPROM_HIGH_SCORE_ADDR_LOW, (uint8_t)(score & 0xFF));
+    eeprom_write_byte(EEPROM_HIGH_SCORE_ADDR_HIGH, (uint8_t)((score >> 8) & 0xFF));
+    eeprom_write_byte(EEPROM_HIGH_SCORE_MAGIC_ADDR, EEPROM_MAGIC_VALUE);
+    char msg[40];
+    sprintf(msg, "GAME: New high score saved: %d", score);
+    task_print_info(msg);
+}
+
+/**************************************************************************/
+/*!
     Initialize game task and resources
 */
 /**************************************************************************/
@@ -225,6 +276,9 @@ bool task_game_init(SemaphoreHandle_t *spi_semaphore) {
     
     // Brake pedal GPIO (P10.4) is initialized in main.c with pull-down
     task_print_info("GAME: Brake pedal on P10.4 (initialized in main.c)");
+    
+    // EEPROM init moved to task_game() - must init after SPI is ready
+    high_score = 0;  // Will be loaded from EEPROM inside task
     
     // Initialize previous state
     memset(&prev_obstacle, 0, sizeof(prev_obstacle));
@@ -292,9 +346,9 @@ static void game_start_round(void) {
     
     // Start fan when round begins - speed increases each round!
     // The fan blows harder as the game gets more intense
-    // Due to H-bridge inversion: array is reversed so higher rounds = more wind
-    // Round 0: 100% PWM (slow), Round 3: 40% PWM (fast)
-    static const uint8_t fan_speeds[] = {100, 80, 60, 40};
+    // Due to H-bridge inversion: lower PWM = faster motor
+    // Round 0: 60% PWM (noticeable), Round 3: 25% PWM (strong wind)
+    static const uint8_t fan_speeds[] = {60, 50, 38, 25};
     uint8_t fan_speed = fan_speeds[round];
     
     // Start motor first, then set speed
@@ -325,6 +379,13 @@ static void game_stop_round(bool success) {
     
     if (game.round_number >= game.total_rounds) {
         // All rounds completed - show results
+        // Check if player beat the high score - set flag BEFORE saving
+        if (game.score > high_score) {
+            new_high_score_flag = true;
+            save_high_score(game.score);
+        } else {
+            new_high_score_flag = false;
+        }
         game.state = GAME_STATE_RESULTS;
     } else {
         // Go back to ready state for next round
@@ -676,6 +737,14 @@ static void game_render(void) {
             
             // Portrait screen: 480 wide x 800 tall, center = (240, 400)
             
+            // Show high score at top
+            msg.cmd = LCD_CMD_DRAW_TEXT;
+            snprintf(msg.data.text.text, 63, "HIGH SCORE: %d", high_score);
+            msg.data.text.x = 20;  // Left side to avoid wrapping
+            msg.data.text.y = 150;  // Near top
+            msg.data.text.color = RGB565_CYAN;
+            xQueueSendToBack(q_lcd_game, &msg, 0);
+            
             msg.cmd = LCD_CMD_DRAW_TEXT;
             snprintf(msg.data.text.text, 63, "READY?");
             msg.data.text.x = 240;  // Center X
@@ -745,21 +814,38 @@ static void game_render(void) {
             msg.cmd = LCD_CMD_DRAW_TEXT;
             snprintf(msg.data.text.text, 63, "GAME OVER");
             msg.data.text.x = 240;  // Center X
-            msg.data.text.y = 300;  // Above center
+            msg.data.text.y = 250;  // Higher up
             msg.data.text.color = RGB565_RED;
             xQueueSendToBack(q_lcd_game, &msg, 0);
             
             msg.cmd = LCD_CMD_DRAW_TEXT;
             snprintf(msg.data.text.text, 63, "SCORE: %d", game.score);
             msg.data.text.x = 240;  // Center X
-            msg.data.text.y = 400;  // Center Y
+            msg.data.text.y = 350;  // Center
             msg.data.text.color = RGB565_WHITE;
             xQueueSendToBack(q_lcd_game, &msg, 0);
+            
+            // Show if new high score (use flag set before save)
+            if (new_high_score_flag) {
+                msg.cmd = LCD_CMD_DRAW_TEXT;
+                snprintf(msg.data.text.text, 63, "NEW HIGH SCORE!");
+                msg.data.text.x = 40;  // Left side to avoid wrapping
+                msg.data.text.y = 450;
+                msg.data.text.color = RGB565_YELLOW;
+                xQueueSendToBack(q_lcd_game, &msg, 0);
+            } else {
+                msg.cmd = LCD_CMD_DRAW_TEXT;
+                snprintf(msg.data.text.text, 63, "HIGH SCORE: %d", high_score);
+                msg.data.text.x = 20;  // Left side to avoid wrapping
+                msg.data.text.y = 450;
+                msg.data.text.color = RGB565_CYAN;
+                xQueueSendToBack(q_lcd_game, &msg, 0);
+            }
             
             msg.cmd = LCD_CMD_DRAW_TEXT;
             snprintf(msg.data.text.text, 63, "Press B");
             msg.data.text.x = 240;  // Center X
-            msg.data.text.y = 500;  // Below center
+            msg.data.text.y = 550;  // Below
             msg.data.text.color = RGB565_GREEN;
             xQueueSendToBack(q_lcd_game, &msg, 0);
             break;
@@ -784,7 +870,12 @@ void task_game(void *arg) {
     // Track LCD state for presence detection - starts OFF until someone approaches
     static bool lcd_backlight_on = false;
     static uint32_t no_presence_counter = 0;
-    const uint32_t PRESENCE_TIMEOUT_FRAMES = 600;  // 30 seconds at 20 FPS
+    const uint32_t PRESENCE_TIMEOUT_FRAMES = 2400;  // 2 minutes at 20 FPS
+    
+    // Initialize EEPROM and load high score - must be done inside task after SPI is ready
+    // EEPROM uses same SPI bus as LCD, with CS on P9_4
+    eeprom_init(&mSPI, EEPROM_CS_PIN);
+    load_high_score();
     
     // Initialize LCD to OFF state
     RA8875_set_backlight_pwm(0);

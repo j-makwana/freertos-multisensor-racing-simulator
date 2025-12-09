@@ -505,14 +505,16 @@ void task_lcd(void *arg){
                             }
                         }
                         
-                        // Draw skid effect if actively skidding
+                        // Draw skid effect if actively skidding - use visible gray on black road
                         int16_t car_x = TREE_MARGIN + game_msg.data.frame.car_lane * GAME_LANE_WIDTH + 
                                        (GAME_LANE_WIDTH - CAR_WIDTH) / 2;
                         int16_t car_y = CAR_Y_POSITION;
                         
                         if (game_msg.data.frame.skid.active) {
-                            lcd_fill_portrait(car_x + 10, car_y + CAR_HEIGHT, 15, 40, COLOR_DARK_GRAY);
-                            lcd_fill_portrait(car_x + CAR_WIDTH - 25, car_y + CAR_HEIGHT, 15, 40, COLOR_DARK_GRAY);
+                            // Skid marks behind the car - bright gray to be visible on black road
+                            uint16_t skid_color = 0x6B6D;  // Medium gray, visible on black
+                            lcd_fill_portrait(car_x + 10, car_y + CAR_HEIGHT, 15, 50, skid_color);
+                            lcd_fill_portrait(car_x + CAR_WIDTH - 25, car_y + CAR_HEIGHT, 15, 50, skid_color);
                         }
                         
                         // Draw car - collision blink effect
